@@ -2,49 +2,81 @@ package app.replix
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Bundle
+import android.os.*
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
 import android.widget.*
+import rikka.shizuku.Shizuku
 
 val DURATIONS = listOf(10, 15, 30, 60)
 val QUALITIES = listOf("720p 30", "720p 60", "1080p 60")
 
 class MainActivity : Activity() {
+  private val p by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
+  private val handler = Handler(Looper.getMainLooper())
+
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
-    show()
+    show(true)
     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, "android.permission.POST_NOTIFICATIONS"), 1)
   }
 
-  private fun show() {
-    val p = getSharedPreferences("cfg", MODE_PRIVATE)
-    fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-    fun round(c: String) = GradientDrawable().apply { setColor(Color.parseColor(c)); cornerRadius = dp(16).toFloat() }
-    val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(48), dp(24), dp(24)) }
-    fun label(t: String, size: Float, color: String = "#A9A9BD") = TextView(this).apply { text = t; textSize = size; gravity = Gravity.CENTER; setTextColor(Color.parseColor(color)); setPadding(0, dp(14), 0, dp(8)) }.also { root.addView(it) }
-    fun chips(names: List<String>, sel: Int, pick: (Int) -> Unit) {
-      val r = LinearLayout(this)
-      names.forEachIndexed { i, t ->
-        r.addView(TextView(this).apply { text = t; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = round(if (i == sel) "#6A48F0" else "#1C1C29"); setOnClickListener { pick(i); show() } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
-      }
-      root.addView(r)
+  private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+  private fun round(vararg c: String) = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, c.map { Color.parseColor(it) }.toIntArray()).apply { cornerRadius = dp(18).toFloat() }
+  private fun text(t: String, size: Float, color: String = "#FFFFFF") = TextView(this).apply { text = t; textSize = size; gravity = Gravity.CENTER; setTextColor(Color.parseColor(color)) }
+  private fun button(t: String, on: Boolean, f: () -> Unit) = text(t, 15f).apply { background = if (on) round("#6A48F0", "#9B4DF5") else round("#242436", "#242436"); setOnClickListener { v -> v.animate().scaleX(.94f).scaleY(.94f).setDuration(60).withEndAction { v.scaleX = 1f; v.scaleY = 1f; f() } } }
+
+  private fun show(animate: Boolean = false) {
+    val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(36), dp(18), dp(24)) }
+    var card = root
+    fun section(title: String) {
+      card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(14)); background = round("#171724", "#1C1A2E") }
+      card.addView(text(title, 13f, "#A9A9BD"), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+      root.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
     }
-    root.addView(ImageView(this).apply { setImageResource(R.drawable.bubble) }, LinearLayout.LayoutParams(-1, dp(84)))
-    label("Replix", 32f, "#FFFFFF")
-    label("Duração do clipe", 14f)
+    fun row(views: List<android.view.View>) = card.addView(LinearLayout(this).apply { views.forEach { addView(it, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }) } }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+    fun chips(names: List<String>, sel: Int, pick: (Int) -> Unit) = row(names.mapIndexed { i, t -> button(t, i == sel) { pick(i); show() } })
+
+    root.addView(ImageView(this).apply { setImageResource(R.drawable.bubble) }, LinearLayout.LayoutParams(-1, dp(80)))
+    root.addView(text("Replix", 30f))
+    section("Modo")
+    chips(listOf("Clipe", "Gravação normal"), if (p.getBoolean("normal", false)) 1 else 0) { p.edit().putBoolean("normal", it == 1).apply() }
+    section("Duração do clipe")
     chips(DURATIONS.map { "$it s" }, DURATIONS.indexOf(p.getInt("secs", 30))) { p.edit().putInt("secs", DURATIONS[it]).apply() }
-    label("Qualidade", 14f)
+    section("Qualidade")
     chips(QUALITIES, p.getInt("q", 0)) { p.edit().putInt("q", it).apply() }
-    label("No jogo: toque na bolinha pra clipar, segure pra configurar", 13f)
-    root.addView(TextView(this).apply { text = "Ativar bolinha"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = round("#6A48F0"); setOnClickListener { start() } }, LinearLayout.LayoutParams(-1, dp(60)))
-    label("Criado por saymongabriel411", 13f)
+    section("Tela (precisa do Shizuku)")
+    val fields = listOf("w" to "Largura", "h" to "Altura", "dpi" to "DPI").map { (key, hint) ->
+      EditText(this).apply { this.hint = hint; inputType = InputType.TYPE_CLASS_NUMBER; gravity = Gravity.CENTER; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); if (p.getInt(key, 0) > 0) setText("${p.getInt(key, 0)}"); tag = key }
+    }
+    row(fields)
+    row(listOf(button("Aplicar", true) {
+      p.edit().apply { fields.forEach { putInt(it.tag as String, it.text.toString().toIntOrNull() ?: 0) } }.apply()
+      applyScreen()
+    }, button("Restaurar", false) { Thread { Screen.reset() }.start() }))
+    root.addView(button("Ativar bolinha", true) { start() }, LinearLayout.LayoutParams(-1, dp(58)).apply { topMargin = dp(16) })
+    root.addView(text("Toque: gravar ou clipar. Segure: ajustes.\nCriado por saymongabriel411", 12f, "#A9A9BD"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+    if (animate) for (i in 0 until root.childCount) root.getChildAt(i).apply { alpha = 0f; translationY = dp(16).toFloat(); animate().alpha(1f).translationY(0f).setStartDelay(i * 45L).duration = 220 }
     setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0F0F17")); addView(root) })
+  }
+
+  private fun applyScreen() {
+    fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+    if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return toast("Abra o Shizuku e inicie o serviço")
+    if (!Screen.ready()) return Shizuku.requestPermission(3)
+    if (!Screen.apply(this)) { Screen.reset(); return toast("Valores inválidos: largura 480-1440, altura 800-3200, DPI 200-640") }
+    val undo = Runnable { Screen.reset() }
+    handler.postDelayed(undo, 12000)
+    AlertDialog.Builder(this).setMessage("Manter essa tela? Volta ao normal em 12 segundos.")
+      .setPositiveButton("Manter") { _, _ -> handler.removeCallbacks(undo) }
+      .setNegativeButton("Voltar") { _, _ -> handler.removeCallbacks(undo); Screen.reset() }.show()
   }
 
   private fun start() {

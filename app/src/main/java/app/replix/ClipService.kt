@@ -43,6 +43,21 @@ class ClipService : Service() {
   private var videoThread: Thread? = null
   private var audioThread: Thread? = null
   private var bubble: View? = null
+  @Volatile private var rec: Rec? = null
+  private var pulse: android.animation.ObjectAnimator? = null
+
+  private fun record(dot: ImageView) {
+    val r = rec
+    if (r != null) {
+      rec = null; pulse?.cancel(); dot.scaleX = 1f; dot.scaleY = 1f; dot.setImageResource(R.drawable.bubble)
+      toast(if (r.close()) "Vídeo salvo em Movies/Replix" else "Nada foi gravado")
+      return
+    }
+    val vf = video.format ?: return toast("Espere um instante")
+    rec = runCatching { Rec(this, vf, audio.format) }.getOrNull() ?: return toast("Não deu pra gravar")
+    dot.setImageResource(R.drawable.bubble_rec)
+    pulse = android.animation.ObjectAnimator.ofPropertyValuesHolder(dot, android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.1f), android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.1f)).apply { duration = 700; repeatCount = -1; repeatMode = 2; start() }
+  }
 
   override fun onBind(i: Intent?): IBinder? = null
   private fun keepUs() = (prefs.getInt("secs", 30) + 2) * 1_000_000L
@@ -106,6 +121,7 @@ class ClipService : Service() {
           val bytes = ByteArray(info.size)
           c.getOutputBuffer(i)!!.apply { position(info.offset); get(bytes) }
           t.add(Sample(bytes, info.presentationTimeUs, info.flags), keepUs())
+          rec?.write(t === audio, bytes, info.presentationTimeUs, info.flags)
         }
         c.releaseOutputBuffer(i, false)
       }
@@ -213,10 +229,14 @@ class ClipService : Service() {
     }
     fun build() {
       list.removeAllViews()
+      label("Modo")
+      row(listOf("Clipe", "Normal").mapIndexed { n, t -> chip(t, (n == 1) == prefs.getBoolean("normal", false)) { if (rec == null) { prefs.edit().putBoolean("normal", n == 1).apply(); build() } } })
       label("Duração do clipe")
       row(DURATIONS.map { n -> chip("$n s", n == prefs.getInt("secs", 30)) { prefs.edit().putInt("secs", n).apply(); build() } })
       label("Qualidade")
-      row(QUALITIES.mapIndexed { n, t -> chip(t, n == prefs.getInt("q", 0)) { if (n != prefs.getInt("q", 0)) { prefs.edit().putInt("q", n).apply(); stopVideo(); startVideo(); build() } } })
+      row(QUALITIES.mapIndexed { n, t -> chip(t, n == prefs.getInt("q", 0)) { if (rec == null && n != prefs.getInt("q", 0)) { prefs.edit().putInt("q", n).apply(); stopVideo(); startVideo(); build() } } })
+      label("Tela (Shizuku)")
+      row(listOf(chip("Aplicar", false) { if (Screen.ready()) thread { if (!Screen.apply(this)) toast("Ajuste os valores no app") } else toast("Libere o Shizuku no app") }, chip("Normal", false) { thread { Screen.reset() } }))
       label("Controles")
       row(listOf(chip(if (mic) "Mic ligado" else "Mic desligado", mic) { if (allowed()) { mic = !mic; build() } }, chip("Parar", false) { stopSelf() }))
       slider("Tamanho do botão", "size", 56, 36, 90) { dot.layoutParams = LinearLayout.LayoutParams(dp(it), dp(it)) }
@@ -227,6 +247,8 @@ class ClipService : Service() {
       build()
       panel.layoutParams = LinearLayout.LayoutParams(dp(270), minOf(dp(340), resources.displayMetrics.heightPixels * 7 / 10))
       panel.visibility = View.VISIBLE
+      panel.alpha = 0f; panel.scaleX = .9f; panel.scaleY = .9f; panel.pivotX = 0f; panel.pivotY = 0f
+      panel.animate().alpha(1f).scaleX(1f).scaleY(1f).duration = 150
     }
     val size = prefs.getInt("size", 56)
     box.addView(dot, LinearLayout.LayoutParams(dp(size), dp(size)))
@@ -234,7 +256,7 @@ class ClipService : Service() {
     val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
       override fun onSingleTapUp(e: MotionEvent): Boolean {
         if (panel.visibility == View.VISIBLE) toggle() else {
-          save()
+          if (prefs.getBoolean("normal", false)) record(dot) else save()
           dot.animate().scaleX(1.3f).scaleY(1.3f).setDuration(120).withEndAction { dot.animate().scaleX(1f).scaleY(1f).duration = 120 }
         }
         return true
@@ -260,6 +282,9 @@ class ClipService : Service() {
     running = false
     stopVideo()
     audioThread?.join(1000)
+    pulse?.cancel()
+    rec?.close(); rec = null
+    if (Screen.ready()) Screen.reset()
     display?.release()
     projection?.stop()
     bubble?.let { getSystemService(WindowManager::class.java).removeView(it) }
