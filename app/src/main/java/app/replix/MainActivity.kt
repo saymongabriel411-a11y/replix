@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
@@ -17,20 +18,33 @@ val QUALITIES = listOf("720p 30", "720p 60", "1080p 60")
 class MainActivity : Activity() {
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
-    val p = getSharedPreferences("cfg", MODE_PRIVATE)
-    val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(60, 110, 60, 60); setBackgroundColor(Color.parseColor("#0F0F17")) }
-    fun label(t: String, size: Float) = TextView(this).apply { text = t; textSize = size; setTextColor(Color.WHITE); setPadding(0, 30, 0, 16) }.also { root.addView(it) }
-    fun button(t: String, f: (Button) -> Unit) = Button(this).apply { text = t; isAllCaps = false; setTextColor(Color.WHITE); background.setTint(Color.parseColor("#6A48F0")); setOnClickListener { f(this) } }.also { root.addView(it) }
-    label("Replix", 34f)
-    label("Duração do clipe", 14f)
-    button("${p.getInt("secs", 30)} s") { val n = DURATIONS[(DURATIONS.indexOf(p.getInt("secs", 30)) + 1) % 4]; p.edit().putInt("secs", n).apply(); it.text = "$n s" }
-    label("Qualidade", 14f)
-    button(QUALITIES[p.getInt("q", 0)]) { val n = (p.getInt("q", 0) + 1) % 3; p.edit().putInt("q", n).apply(); it.text = QUALITIES[n] }
-    label("Toque nos botões pra trocar", 13f)
-    button("Ativar bolinha") { start() }
-    label("Criado por saymongabriel411", 13f).gravity = Gravity.CENTER
-    setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0F0F17")); addView(root) })
+    show()
     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, "android.permission.POST_NOTIFICATIONS"), 1)
+  }
+
+  private fun show() {
+    val p = getSharedPreferences("cfg", MODE_PRIVATE)
+    fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    fun round(c: String) = GradientDrawable().apply { setColor(Color.parseColor(c)); cornerRadius = dp(16).toFloat() }
+    val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(48), dp(24), dp(24)) }
+    fun label(t: String, size: Float, color: String = "#A9A9BD") = TextView(this).apply { text = t; textSize = size; gravity = Gravity.CENTER; setTextColor(Color.parseColor(color)); setPadding(0, dp(14), 0, dp(8)) }.also { root.addView(it) }
+    fun chips(names: List<String>, sel: Int, pick: (Int) -> Unit) {
+      val r = LinearLayout(this)
+      names.forEachIndexed { i, t ->
+        r.addView(TextView(this).apply { text = t; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = round(if (i == sel) "#6A48F0" else "#1C1C29"); setOnClickListener { pick(i); show() } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
+      }
+      root.addView(r)
+    }
+    root.addView(ImageView(this).apply { setImageResource(R.drawable.bubble) }, LinearLayout.LayoutParams(-1, dp(84)))
+    label("Replix", 32f, "#FFFFFF")
+    label("Duração do clipe", 14f)
+    chips(DURATIONS.map { "$it s" }, DURATIONS.indexOf(p.getInt("secs", 30))) { p.edit().putInt("secs", DURATIONS[it]).apply() }
+    label("Qualidade", 14f)
+    chips(QUALITIES, p.getInt("q", 0)) { p.edit().putInt("q", it).apply() }
+    label("No jogo: toque na bolinha pra clipar, segure pra configurar", 13f)
+    root.addView(TextView(this).apply { text = "Ativar bolinha"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = round("#6A48F0"); setOnClickListener { start() } }, LinearLayout.LayoutParams(-1, dp(60)))
+    label("Criado por saymongabriel411", 13f)
+    setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0F0F17")); addView(root) })
   }
 
   private fun start() {

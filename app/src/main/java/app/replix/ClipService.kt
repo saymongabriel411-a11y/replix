@@ -190,26 +190,66 @@ class ClipService : Service() {
   @SuppressLint("ClickableViewAccessibility")
   private fun showBubble() {
     val wm = getSystemService(WindowManager::class.java)
-    val params = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = 20; y = 200 }
+    fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    fun round(c: String, r: Int) = GradientDrawable().apply { setColor(Color.parseColor(c)); cornerRadius = dp(r).toFloat() }
+    val params = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = prefs.getInt("bx", 20); y = prefs.getInt("by", 200) }
     val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    val menu = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-    fun item(t: String, f: (Button) -> Unit) = Button(this).apply { text = t; isAllCaps = false; setTextColor(Color.WHITE); background.setTint(Color.parseColor("#1C1C29")); setOnClickListener { f(this) } }.also { menu.addView(it) }
-    val dot = TextView(this).apply { text = "▶"; textSize = 22f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.parseColor("#CC6A48F0")) } }
-    box.addView(dot, LinearLayout.LayoutParams(130, 130))
-    box.addView(menu)
-    item("Clipar") { save(); menu.visibility = View.GONE }
-    item("Duração: ${prefs.getInt("secs", 30)} s") { val n = DURATIONS[(DURATIONS.indexOf(prefs.getInt("secs", 30)) + 1) % 4]; prefs.edit().putInt("secs", n).apply(); it.text = "Duração: $n s" }
-    item(QUALITIES[prefs.getInt("q", 0)]) { val n = (prefs.getInt("q", 0) + 1) % 3; prefs.edit().putInt("q", n).apply(); it.text = QUALITIES[n]; stopVideo(); startVideo() }
-    item("Microfone: não") { if (allowed()) { mic = !mic; it.text = if (mic) "Microfone: sim" else "Microfone: não" } }
-    item("Parar") { stopSelf() }
-    var dx = 0f; var dy = 0f; var moved = false
-    dot.setOnTouchListener { _, e ->
-      if (e.action == MotionEvent.ACTION_DOWN) { dx = e.rawX - params.x; dy = e.rawY - params.y; moved = false }
-      if (e.action == MotionEvent.ACTION_MOVE) {
-        val nx = (e.rawX - dx).toInt(); val ny = (e.rawY - dy).toInt()
-        if (moved || Math.abs(nx - params.x) + Math.abs(ny - params.y) > 20) { moved = true; params.x = nx; params.y = ny; wm.updateViewLayout(box, params) }
+    val dot = ImageView(this).apply { setImageResource(R.drawable.bubble); alpha = prefs.getInt("alpha", 90) / 100f }
+    val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(10)) }
+    val panel = ScrollView(this).apply { background = round("#F20F0F17", 18); visibility = View.GONE; addView(list) }
+    fun label(t: String) = TextView(this).apply { text = t; textSize = 12f; setTextColor(Color.parseColor("#A9A9BD")); setPadding(0, dp(8), 0, dp(4)) }.also { list.addView(it) }
+    fun chip(t: String, on: Boolean, f: () -> Unit) = TextView(this).apply { text = t; textSize = 13f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = round(if (on) "#6A48F0" else "#1C1C29", 12); setOnClickListener { f() } }
+    fun row(views: List<View>) = LinearLayout(this).also { r -> views.forEach { r.addView(it, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(4) }) }; list.addView(r) }
+    fun slider(title: String, key: String, def: Int, min: Int, max: Int, apply: (Int) -> Unit) {
+      label(title)
+      list.addView(SeekBar(this).apply {
+        this.max = max - min; progress = prefs.getInt(key, def) - min
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+          override fun onProgressChanged(b: SeekBar, v: Int, user: Boolean) { if (user) { prefs.edit().putInt(key, v + min).apply(); apply(v + min) } }
+          override fun onStartTrackingTouch(b: SeekBar) {}
+          override fun onStopTrackingTouch(b: SeekBar) {}
+        })
+      })
+    }
+    fun build() {
+      list.removeAllViews()
+      label("Duração do clipe")
+      row(DURATIONS.map { n -> chip("$n s", n == prefs.getInt("secs", 30)) { prefs.edit().putInt("secs", n).apply(); build() } })
+      label("Qualidade")
+      row(QUALITIES.mapIndexed { n, t -> chip(t, n == prefs.getInt("q", 0)) { if (n != prefs.getInt("q", 0)) { prefs.edit().putInt("q", n).apply(); stopVideo(); startVideo(); build() } } })
+      label("Controles")
+      row(listOf(chip(if (mic) "Mic ligado" else "Mic desligado", mic) { if (allowed()) { mic = !mic; build() } }, chip("Parar", false) { stopSelf() }))
+      slider("Tamanho do botão", "size", 56, 36, 90) { dot.layoutParams = LinearLayout.LayoutParams(dp(it), dp(it)) }
+      slider("Transparência", "alpha", 90, 30, 100) { dot.alpha = it / 100f }
+    }
+    fun toggle() {
+      if (panel.visibility == View.VISIBLE) { panel.visibility = View.GONE; return }
+      build()
+      panel.layoutParams = LinearLayout.LayoutParams(dp(270), minOf(dp(340), resources.displayMetrics.heightPixels * 7 / 10))
+      panel.visibility = View.VISIBLE
+    }
+    val size = prefs.getInt("size", 56)
+    box.addView(dot, LinearLayout.LayoutParams(dp(size), dp(size)))
+    box.addView(panel)
+    val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+      override fun onSingleTapUp(e: MotionEvent): Boolean {
+        if (panel.visibility == View.VISIBLE) toggle() else {
+          save()
+          dot.animate().scaleX(1.3f).scaleY(1.3f).setDuration(120).withEndAction { dot.animate().scaleX(1f).scaleY(1f).duration = 120 }
+        }
+        return true
       }
-      if (e.action == MotionEvent.ACTION_UP && !moved) menu.visibility = if (menu.visibility == View.GONE) View.VISIBLE else View.GONE
+      override fun onLongPress(e: MotionEvent) = toggle()
+    })
+    var dx = 0f; var dy = 0f; var sx = 0f; var sy = 0f; var moved = false
+    val slop = ViewConfiguration.get(this).scaledTouchSlop
+    dot.setOnTouchListener { _, e ->
+      gestures.onTouchEvent(e)
+      if (e.action == MotionEvent.ACTION_DOWN) { sx = e.rawX; sy = e.rawY; dx = e.rawX - params.x; dy = e.rawY - params.y; moved = false }
+      if (e.action == MotionEvent.ACTION_MOVE && (moved || Math.abs(e.rawX - sx) + Math.abs(e.rawY - sy) > slop * 2)) {
+        moved = true; params.x = (e.rawX - dx).toInt(); params.y = (e.rawY - dy).toInt(); wm.updateViewLayout(box, params)
+      }
+      if (e.action == MotionEvent.ACTION_UP && moved) prefs.edit().putInt("bx", params.x).putInt("by", params.y).apply()
       true
     }
     wm.addView(box, params)
