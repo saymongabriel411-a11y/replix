@@ -61,16 +61,34 @@ class MainActivity : Activity() {
       p.edit().apply { fields.forEach { putInt(it.tag as String, it.text.toString().toIntOrNull() ?: 0) } }.apply()
       applyScreen()
     }, button("Restaurar", false) { Thread { Screen.reset() }.start() }))
+    section("Mapeador (precisa do Shizuku)")
+    chips(listOf("Perfil 1", "Perfil 2", "Perfil 3"), p.getInt("slot", 0)) { p.edit().putInt("slot", it).apply() }
+    row(listOf(button("Editar botões", false) { startActivity(Intent(this, EditorActivity::class.java).putExtra("slot", p.getInt("slot", 0))) }))
+    row(listOf(button("Ativar", true) { startMapper() }, button("Desativar", false) { Mapping.stop(); toast("Mapeador desligado") }))
+    card.addView(text("Pode ir contra as regras do jogo e causar ban.", 12f, "#FFB4B4"))
     root.addView(button("Ativar bolinha", true) { start() }, LinearLayout.LayoutParams(-1, dp(58)).apply { topMargin = dp(16) })
     root.addView(text("Toque: gravar ou clipar. Segure: ajustes.\nCriado por saymongabriel411", 12f, "#A9A9BD"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
     if (animate) for (i in 0 until root.childCount) root.getChildAt(i).apply { alpha = 0f; translationY = dp(16).toFloat(); animate().alpha(1f).translationY(0f).setStartDelay(i * 45L).duration = 220 }
     setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0F0F17")); addView(root) })
   }
 
+  private fun toast(t: String) = Toast.makeText(applicationContext, t, Toast.LENGTH_LONG).show()
+
+  private fun shizuku(): Boolean {
+    if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) { toast("Abra o Shizuku e inicie o serviço"); return false }
+    if (!Screen.ready()) { Shizuku.requestPermission(3); return false }
+    return true
+  }
+
+  private fun startMapper() {
+    if (!shizuku()) return
+    val cfg = getSharedPreferences("map", MODE_PRIVATE).getString("p${p.getInt("slot", 0)}", "")!!
+    if (cfg.isEmpty()) return toast("Adicione os botões primeiro")
+    Mapping.start(applicationContext, cfg) { toast(it) }
+  }
+
   private fun applyScreen() {
-    fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
-    if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return toast("Abra o Shizuku e inicie o serviço")
-    if (!Screen.ready()) return Shizuku.requestPermission(3)
+    if (!shizuku()) return
     if (!Screen.apply(this)) { Screen.reset(); return toast("Valores inválidos: largura 480-1440, altura 800-3200, DPI 200-640") }
     val undo = Runnable { Screen.reset() }
     handler.postDelayed(undo, 12000)
