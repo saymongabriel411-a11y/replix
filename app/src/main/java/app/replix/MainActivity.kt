@@ -9,18 +9,21 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.widget.*
 import rikka.shizuku.Shizuku
 
 val DURATIONS = listOf(10, 15, 30, 60)
-val QUALITIES = listOf("720p 30", "720p 60", "1080p 60")
+private val RES_NAMES = listOf("240p", "360p", "420p", "720p", "1080p", "2K", "4K")
+private val FPS_LIST = listOf(30, 60, 90, 120)
 
 class Logo(c: Context, private val color: Int, private val ink: Int, animate: Boolean) : View(c) {
   private var t = if (animate) 0f else 1f
@@ -44,11 +47,25 @@ class MainActivity : Activity() {
   private val handler = Handler(Looper.getMainLooper())
   private var page = 0
   private var dark = true
+  private var waiting: String? = null
 
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
-    show(true)
+    show()
     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO, "android.permission.POST_NOTIFICATIONS"), 1)
+  }
+
+  override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+    val slot = waiting
+    if (slot == null || e.action != KeyEvent.ACTION_DOWN || e.keyCode == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(e)
+    var name = KeyEvent.keyCodeToString(e.keyCode).removePrefix("KEYCODE_")
+    listOf("SHIFT", "CTRL", "ALT").forEach { m -> if (name == "${m}_LEFT") name = "LEFT$m"; if (name == "${m}_RIGHT") name = "RIGHT$m" }
+    val key = "KEY_$name"
+    val other = if (slot == "keySave") "keyMenu" else "keySave"
+    if (p.getString(other, null) == key) Toast.makeText(this, "Essa tecla já está no outro atalho", Toast.LENGTH_SHORT).show() else p.edit().putString(slot, key).apply()
+    waiting = null
+    show()
+    return true
   }
 
   private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
@@ -63,7 +80,15 @@ class MainActivity : Activity() {
     return text(t, 14f, on(bg)).apply { background = round(bg); setOnClickListener { v -> v.animate().scaleX(.92f).scaleY(.92f).setDuration(70).withEndAction { v.animate().scaleX(1f).scaleY(1f).setDuration(90).withEndAction { f() } } } }
   }
 
-  private fun show(animate: Boolean = false) {
+  private fun media(code: Int) {
+    val am = getSystemService(AudioManager::class.java)
+    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+  }
+
+  private fun video(key: String, value: Int) { p.edit().putInt(key, value).putInt("lastQ", p.getInt("q", 0)).apply() }
+
+  private fun show() {
     val theme = p.getInt("theme", 0)
     dark = if (theme == 0) resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES else theme == 2
     val back = if (dark) Color.rgb(15, 14, 24) else Color.rgb(246, 245, 251)
@@ -93,7 +118,7 @@ class MainActivity : Activity() {
       })
     }
 
-    add(Logo(this, accent(), ink(), animate), dp(96))
+    add(Logo(this, accent(), ink(), false), dp(96))
     add(text("Replix", 30f), top = 4)
     row(listOf("Gravar", "Aparência", "Sobre o app").mapIndexed { i, t -> button(t, i == page) { page = i; show() } })
     when (page) {
@@ -102,8 +127,29 @@ class MainActivity : Activity() {
         chips(listOf("Clipe", "Gravação normal"), if (p.getBoolean("normal", false)) 1 else 0) { p.edit().putBoolean("normal", it == 1).apply() }
         section("Duração do clipe")
         chips(DURATIONS.map { "$it s" }, DURATIONS.indexOf(p.getInt("secs", 30))) { p.edit().putInt("secs", DURATIONS[it]).apply() }
-        section("Qualidade")
-        chips(QUALITIES, p.getInt("q", 0)) { p.edit().putInt("q", it).apply() }
+        section("Resolução")
+        RES_NAMES.indices.chunked(4).forEach { line -> row(line.map { n -> button(RES_NAMES[n], n == p.getInt("res", 3)) { video("res", n); show() } }) }
+        add(text("Atenção: resoluções e FPS altos podem causar travamentos em aparelhos mais simples.", 12f, Color.GRAY))
+        section("FPS")
+        chips(FPS_LIST.map { "$it" }, FPS_LIST.indexOf(p.getInt("fps", 30))) { video("fps", FPS_LIST[it]) }
+        section("Spotify")
+        row(listOf(button("⏮", false) { media(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }, button("⏯", false) { media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }, button("⏭", false) { media(KeyEvent.KEYCODE_MEDIA_NEXT) }, button("Abrir", false) {
+          val open = packageManager.getLaunchIntentForPackage("com.spotify.music")
+          if (open == null) Toast.makeText(this, "Spotify não instalado", Toast.LENGTH_SHORT).show() else startActivity(open)
+        }))
+        chips(listOf("Com música", "Sem música"), if (p.getBoolean("music", false)) 0 else 1) { p.edit().putBoolean("music", it == 0).apply() }
+        section("Atalhos do mobilador (Shizuku)")
+        add(text("Atenção, usuários de mobilador: não atribua aos atalhos uma tecla já utilizada no seu mapeador ou no jogo. Isso pode salvar um clipe ou abrir o menu involuntariamente.", 12f, Color.GRAY))
+        listOf("keySave" to "Salvar clipe", "keyMenu" to "Abrir menu").forEach { (slot, title) ->
+          val current = if (waiting == slot) "aperte uma tecla" else p.getString(slot, null)?.substringAfter('_') ?: "sem tecla"
+          row(listOf(button("$title: $current", waiting == slot) { waiting = slot; show() }))
+        }
+        row(listOf(button("Limpar atalhos", false) { waiting = null; p.edit().remove("keySave").remove("keyMenu").apply(); show() }, button("Liberar Shizuku", false) {
+          val alive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+          if (!alive) Toast.makeText(this, "Abra o Shizuku e inicie o serviço", Toast.LENGTH_LONG).show()
+          else if (!Screen.ready()) Shizuku.requestPermission(3)
+          else Toast.makeText(this, "Shizuku liberado", Toast.LENGTH_SHORT).show()
+        }))
         section("Tela (precisa do Shizuku)")
         val fields = listOf("w" to "Largura", "h" to "Altura", "dpi" to "DPI").map { (key, hint) ->
           EditText(this).apply { this.hint = hint; inputType = InputType.TYPE_CLASS_NUMBER; gravity = Gravity.CENTER; setTextColor(ink()); setHintTextColor(Color.GRAY); if (p.getInt(key, 0) > 0) setText("${p.getInt(key, 0)}"); tag = key }
@@ -130,7 +176,10 @@ class MainActivity : Activity() {
         add(text("Replix: gravador de tela e clipes.\nCriado por saymongabriel411", 14f))
       }
     }
-    setContentView(ScrollView(this).apply { setBackgroundColor(back); addView(root) })
+    val old = (findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as? ScrollView)?.scrollY ?: 0
+    val scroll = ScrollView(this).apply { setBackgroundColor(back); addView(root) }
+    setContentView(scroll)
+    scroll.post { scroll.scrollTo(0, old) }
   }
 
   private fun applyScreen() {
