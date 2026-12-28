@@ -7,7 +7,7 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
   <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
   <queries><package android:name="com.spotify.music"/></queries>
-  <application android:label="Replix" android:icon="@drawable/icon" android:largeHeap="true" android:allowBackup="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+  <application android:label="Replix" android:icon="@drawable/icon" android:largeHeap="true" android:allowBackup="false" android:theme="@style/App">
     <activity android:name=".Splash" android:exported="true">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
     </activity>

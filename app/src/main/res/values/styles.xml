@@ -1,0 +1,12 @@
+<resources>
+  <style name="App" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+    <item name="android:seekBarStyle">@style/Bar</item>
+  </style>
+  <style name="Bar" parent="@android:style/Widget.Material.SeekBar">
+    <item name="android:progressDrawable">@drawable/bar</item>
+    <item name="android:thumb">@drawable/thumb</item>
+    <item name="android:splitTrack">false</item>
+    <item name="android:paddingTop">12dp</item>
+    <item name="android:paddingBottom">12dp</item>
+  </style>
+</resources>
