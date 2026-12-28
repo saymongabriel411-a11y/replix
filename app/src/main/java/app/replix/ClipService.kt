@@ -65,6 +65,7 @@ class ClipService : Service() {
   private var videoThread: Thread? = null
   private var audioThread: Thread? = null
   private var bubble: View? = null
+  private var monitor: Monitor? = null
   private var keys: Process? = null
   private var waiting: String? = null
   @Volatile private var rec: Rec? = null
@@ -256,6 +257,7 @@ class ClipService : Service() {
   @SuppressLint("ClickableViewAccessibility")
   private fun showBubble() {
     val wm = getSystemService(WindowManager::class.java)
+    val mon = Monitor(this).also { monitor = it }
     fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     val accent = prefs.getInt("btn", prefs.getInt("accent", Color.rgb(106, 72, 240)))
     val onAccent = if (Color.luminance(accent) > .35f) Color.BLACK else Color.WHITE
@@ -314,6 +316,16 @@ class ClipService : Service() {
       NAMES.indices.chunked(4).forEach { line -> row(line.map { n -> chip(NAMES[n], n == prefs.getInt("res", 3)) { video("res", n) } }) }
       label("FPS")
       row(FPS.map { n -> chip("$n", n == prefs.getInt("fps", 30)) { video("fps", n) } })
+      label("Monitor de desempenho")
+      fun toggleChip(t: String, key: String, def: Boolean) = chip(t, prefs.getBoolean(key, def)) { prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply(); mon.update(); build() }
+      row(listOf(toggleChip("Ligar monitor", "monOn", false), toggleChip("Travar posição", "monLock", false)))
+      row(listOf(toggleChip("FPS", "monFps", true), toggleChip("Temp", "monTemp", true), toggleChip("RAM", "monRam", true)))
+      row(listOf(toggleChip("Bateria", "monBat", false), toggleChip("Hora", "monTime", false), toggleChip("Em linha", "monRow", true)))
+      row(listOf(chip("Fundo transparente", prefs.getInt("monBg", 60) == 0) { prefs.edit().putInt("monBg", if (prefs.getInt("monBg", 60) == 0) 60 else 0).apply(); mon.update(); build() }))
+      row(listOf("Branco" to Color.WHITE, "Verde" to Color.GREEN, "Amarelo" to Color.YELLOW, "Ciano" to Color.CYAN).map { (name, color) -> chip(name, prefs.getInt("monColor", Color.WHITE) == color) { prefs.edit().putInt("monColor", color).apply(); mon.update(); build() } })
+      slider("Opacidade do fundo do monitor", "monBg", 60, 0, 100) { mon.update() }
+      slider("Tamanho do monitor", "monSize", 12, 9, 22) { mon.update() }
+      label("O FPS precisa do Shizuku liberado. A temperatura é a da bateria.")
       label("Spotify")
       row(listOf(chip("⏮", false) { media(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }, chip("⏯", false) { media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }, chip("⏭", false) { media(KeyEvent.KEYCODE_MEDIA_NEXT) }, chip("Abrir", false) {
         val open = packageManager.getLaunchIntentForPackage(SPOTIFY)
@@ -368,11 +380,13 @@ class ClipService : Service() {
     }
     wm.addView(box, params)
     bubble = box
+    mon.update()
     listen()
   }
 
   override fun onDestroy() {
     running = false
+    monitor?.hide()
     keys?.destroy()
     stopVideo()
     audioThread?.join(1000)
