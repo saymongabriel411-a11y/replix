@@ -1,10 +1,13 @@
 package app.replix
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.Configuration
+import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -12,15 +15,35 @@ import android.os.*
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.widget.*
 import rikka.shizuku.Shizuku
 
 val DURATIONS = listOf(10, 15, 30, 60)
 val QUALITIES = listOf("720p 30", "720p 60", "1080p 60")
 
+class Logo(c: Context, private val color: Int, private val ink: Int, animate: Boolean) : View(c) {
+  private var t = if (animate) 0f else 1f
+  private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+  init { if (animate) ValueAnimator.ofFloat(0f, 1f).apply { duration = 900; addUpdateListener { t = it.animatedValue as Float; invalidate() }; start() } }
+  override fun onDraw(c: Canvas) {
+    val s = minOf(width, height) / 74f
+    c.translate(width / 2f - 54 * s, height / 2f - 54 * s); c.scale(s, s)
+    paint.style = Paint.Style.STROKE; paint.strokeWidth = 9f; paint.strokeCap = Paint.Cap.ROUND; paint.color = color
+    c.drawArc(26f, 26f, 82f, 82f, 0f, 290f * minOf(1f, t * 1.4f), false, paint)
+    val k = ((t - .6f) / .4f).coerceIn(0f, 1f)
+    if (k > 0) {
+      c.scale(k, k, 54f, 54f); paint.style = Paint.Style.FILL; paint.color = ink
+      c.drawPath(Path().apply { moveTo(46f, 40f); lineTo(70f, 54f); lineTo(46f, 68f); close() }, paint)
+    }
+  }
+}
+
 class MainActivity : Activity() {
   private val p by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
   private val handler = Handler(Looper.getMainLooper())
+  private var page = 0
+  private var dark = true
 
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
@@ -29,42 +52,85 @@ class MainActivity : Activity() {
   }
 
   private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-  private fun round(vararg c: String) = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, c.map { Color.parseColor(it) }.toIntArray()).apply { cornerRadius = dp(18).toFloat() }
-  private fun text(t: String, size: Float, color: String = "#FFFFFF") = TextView(this).apply { text = t; textSize = size; gravity = Gravity.CENTER; setTextColor(Color.parseColor(color)) }
-  private fun button(t: String, on: Boolean, f: () -> Unit) = text(t, 15f).apply { background = if (on) round("#6A48F0", "#9B4DF5") else round("#242436", "#242436"); setOnClickListener { v -> v.animate().scaleX(.94f).scaleY(.94f).setDuration(60).withEndAction { v.scaleX = 1f; v.scaleY = 1f; f() } } }
+  private fun ink() = if (dark) Color.WHITE else Color.rgb(24, 22, 40)
+  private fun on(c: Int) = if (Color.luminance(c) > .35f) Color.BLACK else Color.WHITE
+  private fun accent() = p.getInt("accent", Color.rgb(106, 72, 240))
+  private fun btn() = p.getInt("btn", accent())
+  private fun round(c: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(16).toFloat() }
+  private fun text(t: String, size: Float, color: Int = ink()) = TextView(this).apply { text = t; textSize = size; gravity = Gravity.CENTER; setTextColor(color) }
+  private fun button(t: String, sel: Boolean, f: () -> Unit): TextView {
+    val bg = if (sel) btn() else if (dark) Color.rgb(38, 36, 56) else Color.rgb(230, 228, 240)
+    return text(t, 14f, on(bg)).apply { background = round(bg); setOnClickListener { v -> v.animate().scaleX(.92f).scaleY(.92f).setDuration(70).withEndAction { v.animate().scaleX(1f).scaleY(1f).setDuration(90).withEndAction { f() } } } }
+  }
 
   private fun show(animate: Boolean = false) {
-    val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(36), dp(18), dp(24)) }
+    val theme = p.getInt("theme", 0)
+    dark = if (theme == 0) resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES else theme == 2
+    val back = if (dark) Color.rgb(15, 14, 24) else Color.rgb(246, 245, 251)
+    window.statusBarColor = back
+    window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+    val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(28), dp(18), dp(24)) }
     var card = root
+    fun add(v: View, h: Int = -2, top: Int = 10) = card.addView(v, LinearLayout.LayoutParams(-1, h).apply { topMargin = dp(top) })
     fun section(title: String) {
-      card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(14)); background = round("#171724", "#1C1A2E") }
-      card.addView(text(title, 13f, "#A9A9BD"), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+      card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(14)); background = round(if (dark) Color.rgb(25, 23, 40) else Color.WHITE) }
+      card.addView(text(title, 15f, ink()).apply { gravity = Gravity.START })
       root.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
     }
-    fun row(views: List<android.view.View>) = card.addView(LinearLayout(this).apply { views.forEach { addView(it, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }) } }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+    fun row(views: List<View>) = add(LinearLayout(this).apply { views.forEach { addView(it, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }) } })
     fun chips(names: List<String>, sel: Int, pick: (Int) -> Unit) = row(names.mapIndexed { i, t -> button(t, i == sel) { pick(i); show() } })
-
-    root.addView(ImageView(this).apply { setImageResource(R.drawable.bubble) }, LinearLayout.LayoutParams(-1, dp(80)))
-    root.addView(text("Replix", 30f))
-    section("Modo")
-    chips(listOf("Clipe", "Gravação normal"), if (p.getBoolean("normal", false)) 1 else 0) { p.edit().putBoolean("normal", it == 1).apply() }
-    section("Duração do clipe")
-    chips(DURATIONS.map { "$it s" }, DURATIONS.indexOf(p.getInt("secs", 30))) { p.edit().putInt("secs", DURATIONS[it]).apply() }
-    section("Qualidade")
-    chips(QUALITIES, p.getInt("q", 0)) { p.edit().putInt("q", it).apply() }
-    section("Tela (precisa do Shizuku)")
-    val fields = listOf("w" to "Largura", "h" to "Altura", "dpi" to "DPI").map { (key, hint) ->
-      EditText(this).apply { this.hint = hint; inputType = InputType.TYPE_CLASS_NUMBER; gravity = Gravity.CENTER; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY); if (p.getInt(key, 0) > 0) setText("${p.getInt(key, 0)}"); tag = key }
+    fun hue(label: String, key: String, current: Int) {
+      add(text(label, 13f))
+      add(SeekBar(this).apply {
+        max = 360
+        val hsv = FloatArray(3); Color.colorToHSV(current, hsv); progress = hsv[0].toInt()
+        thumbTintList = android.content.res.ColorStateList.valueOf(current)
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+          override fun onProgressChanged(s: SeekBar, v: Int, user: Boolean) {}
+          override fun onStartTrackingTouch(s: SeekBar) {}
+          override fun onStopTrackingTouch(s: SeekBar) { p.edit().putInt(key, Color.HSVToColor(floatArrayOf(s.progress.toFloat(), .75f, .92f))).apply(); show() }
+        })
+      })
     }
-    row(fields)
-    row(listOf(button("Aplicar", true) {
-      p.edit().apply { fields.forEach { putInt(it.tag as String, it.text.toString().toIntOrNull() ?: 0) } }.apply()
-      applyScreen()
-    }, button("Restaurar", false) { Thread { Screen.reset() }.start() }))
-    root.addView(button("Ativar bolinha", true) { start() }, LinearLayout.LayoutParams(-1, dp(58)).apply { topMargin = dp(16) })
-    root.addView(text("Toque: gravar ou clipar. Segure: ajustes.\nCriado por saymongabriel411", 12f, "#A9A9BD"), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-    if (animate) for (i in 0 until root.childCount) root.getChildAt(i).apply { alpha = 0f; translationY = dp(16).toFloat(); animate().alpha(1f).translationY(0f).setStartDelay(i * 45L).duration = 220 }
-    setContentView(ScrollView(this).apply { setBackgroundColor(Color.parseColor("#0F0F17")); addView(root) })
+
+    add(Logo(this, accent(), ink(), animate), dp(96))
+    add(text("Replix", 30f), top = 4)
+    row(listOf("Gravar", "Aparência", "Sobre o app").mapIndexed { i, t -> button(t, i == page) { page = i; show() } })
+    when (page) {
+      0 -> {
+        section("Modo")
+        chips(listOf("Clipe", "Gravação normal"), if (p.getBoolean("normal", false)) 1 else 0) { p.edit().putBoolean("normal", it == 1).apply() }
+        section("Duração do clipe")
+        chips(DURATIONS.map { "$it s" }, DURATIONS.indexOf(p.getInt("secs", 30))) { p.edit().putInt("secs", DURATIONS[it]).apply() }
+        section("Qualidade")
+        chips(QUALITIES, p.getInt("q", 0)) { p.edit().putInt("q", it).apply() }
+        section("Tela (precisa do Shizuku)")
+        val fields = listOf("w" to "Largura", "h" to "Altura", "dpi" to "DPI").map { (key, hint) ->
+          EditText(this).apply { this.hint = hint; inputType = InputType.TYPE_CLASS_NUMBER; gravity = Gravity.CENTER; setTextColor(ink()); setHintTextColor(Color.GRAY); if (p.getInt(key, 0) > 0) setText("${p.getInt(key, 0)}"); tag = key }
+        }
+        row(fields)
+        row(listOf(button("Aplicar", true) {
+          p.edit().apply { fields.forEach { putInt(it.tag as String, it.text.toString().toIntOrNull() ?: 0) } }.apply()
+          applyScreen()
+        }, button("Restaurar", false) { Thread { Screen.reset() }.start() }))
+        card = root
+        add(button("Ativar bolinha", true) { start() }, dp(58), 16)
+        add(text("Toque: gravar ou clipar. Segure: ajustes.", 12f, Color.GRAY))
+      }
+      1 -> {
+        section("Tema")
+        chips(listOf("Do celular", "Claro", "Escuro"), theme) { p.edit().putInt("theme", it).apply() }
+        section("Cores")
+        hue("Cor da interface", "accent", accent())
+        hue("Cor dos botões", "btn", btn())
+        add(button("Voltar ao padrão", false) { p.edit().remove("accent").remove("btn").apply(); show() }, dp(46))
+      }
+      else -> {
+        section("Sobre o app")
+        add(text("Replix: gravador de tela e clipes.\nCriado por saymongabriel411", 14f))
+      }
+    }
+    setContentView(ScrollView(this).apply { setBackgroundColor(back); addView(root) })
   }
 
   private fun applyScreen() {
