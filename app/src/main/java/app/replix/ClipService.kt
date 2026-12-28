@@ -17,6 +17,7 @@ import android.os.*
 import android.provider.MediaStore
 import android.view.*
 import android.widget.*
+import rikka.shizuku.Shizuku
 import kotlin.concurrent.thread
 
 class Sample(val data: ByteArray, val pts: Long, val flags: Int)
@@ -36,6 +37,22 @@ private val NAMES = listOf("240p", "360p", "420p", "720p", "1080p", "2K", "4K")
 private val FPS = listOf(30, 60, 90, 120)
 private const val SPOTIFY = "com.spotify.music"
 
+private fun keyListener(onKey: (String) -> Unit): Process? = runCatching {
+  val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
+  m.isAccessible = true
+  val process = m.invoke(null, arrayOf("getevent", "-ql"), null, null) as Process
+  val pattern = Regex("EV_KEY\\s+((KEY|BTN)_\\S+)\\s+DOWN")
+  thread {
+    runCatching {
+      process.inputStream.bufferedReader().forEachLine { line ->
+        val k = pattern.find(line)?.groupValues?.get(1)
+        if (k != null && k != "BTN_TOUCH" && !k.startsWith("BTN_TOOL")) onKey(k)
+      }
+    }
+  }
+  process
+}.getOrNull()
+
 class ClipService : Service() {
   private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
   private var projection: MediaProjection? = null
@@ -48,6 +65,8 @@ class ClipService : Service() {
   private var videoThread: Thread? = null
   private var audioThread: Thread? = null
   private var bubble: View? = null
+  private var keys: Process? = null
+  private var waiting: String? = null
   @Volatile private var rec: Rec? = null
 
   private fun record(dot: ImageView) {
@@ -194,8 +213,8 @@ class ClipService : Service() {
     val v = video.copy(); val a = audio.copy()
     val vf = video.format; val af = audio.format
     thread {
-      val keys = v.filter { it.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0 }
-      val first = keys.firstOrNull { it.pts >= v.last().pts - secs * 1_000_000L } ?: keys.lastOrNull()
+      val frames = v.filter { it.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0 }
+      val first = frames.firstOrNull { it.pts >= v.last().pts - secs * 1_000_000L } ?: frames.lastOrNull()
       if (first == null || vf == null) return@thread toast("Espere um instante e tente de novo")
       try {
         val values = ContentValues().apply {
@@ -260,6 +279,27 @@ class ClipService : Service() {
         })
       })
     }
+    fun clip() {
+      if (prefs.getBoolean("normal", false)) record(dot) else save()
+      dot.animate().scaleX(1.3f).scaleY(1.3f).setDuration(120).withEndAction { dot.animate().scaleX(1f).scaleY(1f).duration = 120 }
+    }
+    var refresh: () -> Unit = {}
+    var openMenu: () -> Unit = {}
+    fun listen(): Boolean {
+      if (keys == null && Screen.ready()) keys = keyListener { k ->
+        dot.post {
+          val slot = waiting
+          if (slot != null) {
+            waiting = null
+            val other = if (slot == "keySave") "keyMenu" else "keySave"
+            if (prefs.getString(other, null) == k) toast("Essa tecla já está no outro atalho") else prefs.edit().putString(slot, k).apply()
+            refresh()
+          } else if (k == prefs.getString("keySave", null)) clip()
+          else if (k == prefs.getString("keyMenu", null)) openMenu()
+        }
+      }
+      return keys != null
+    }
     fun build() {
       list.removeAllViews()
       fun video(key: String, value: Int) {
@@ -281,6 +321,13 @@ class ClipService : Service() {
       }))
       val music = prefs.getBoolean("music", false)
       row(listOf(chip("Com música", music) { prefs.edit().putBoolean("music", true).apply(); build() }, chip("Sem música", !music) { prefs.edit().putBoolean("music", false).apply(); build() }))
+      label("Atalhos do mobilador (Shizuku)")
+      label("Atenção, usuários de mobilador: não atribua aos atalhos uma tecla já utilizada no seu mapeador ou no jogo. Isso pode salvar um clipe ou abrir o menu involuntariamente.")
+      listOf("keySave" to "Salvar clipe", "keyMenu" to "Abrir menu").forEach { (slot, title) ->
+        val current = if (waiting == slot) "aperte uma tecla" else prefs.getString(slot, null)?.substringAfter('_') ?: "sem tecla"
+        row(listOf(chip("$title: $current", waiting == slot) { if (listen()) { waiting = slot; build() } else toast("Libere o Shizuku no app, em Tela > Aplicar") }))
+      }
+      row(listOf(chip("Limpar atalhos", false) { waiting = null; prefs.edit().remove("keySave").remove("keyMenu").apply(); build() }))
       label("Tela (Shizuku)")
       row(listOf(chip("Aplicar", false) { if (Screen.ready()) thread { if (!Screen.apply(this)) toast("Ajuste os valores no app") } else toast("Libere o Shizuku no app") }, chip("Normal", false) { thread { Screen.reset() } }))
       label("Controles")
@@ -289,22 +336,21 @@ class ClipService : Service() {
       slider("Transparência", "alpha", 90, 30, 100) { dot.alpha = it / 100f }
     }
     fun toggle() {
-      if (panel.visibility == View.VISIBLE) { panel.visibility = View.GONE; return }
+      if (panel.visibility == View.VISIBLE) { panel.visibility = View.GONE; waiting = null; return }
       build()
       panel.layoutParams = LinearLayout.LayoutParams(dp(290), minOf(dp(380), resources.displayMetrics.heightPixels * 7 / 10))
       panel.visibility = View.VISIBLE
       panel.alpha = 0f; panel.scaleX = .85f; panel.scaleY = .85f; panel.pivotX = 0f; panel.pivotY = 0f
       panel.animate().alpha(1f).scaleX(1f).scaleY(1f).duration = 180
     }
+    refresh = { build() }
+    openMenu = { toggle() }
     val size = prefs.getInt("size", 56)
     box.addView(dot, LinearLayout.LayoutParams(dp(size), dp(size)))
     box.addView(panel)
     val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
       override fun onSingleTapUp(e: MotionEvent): Boolean {
-        if (panel.visibility == View.VISIBLE) toggle() else {
-          if (prefs.getBoolean("normal", false)) record(dot) else save()
-          dot.animate().scaleX(1.3f).scaleY(1.3f).setDuration(120).withEndAction { dot.animate().scaleX(1f).scaleY(1f).duration = 120 }
-        }
+        if (panel.visibility == View.VISIBLE) toggle() else clip()
         return true
       }
       override fun onLongPress(e: MotionEvent) = toggle()
@@ -322,10 +368,12 @@ class ClipService : Service() {
     }
     wm.addView(box, params)
     bubble = box
+    listen()
   }
 
   override fun onDestroy() {
     running = false
+    keys?.destroy()
     stopVideo()
     audioThread?.join(1000)
     rec?.close(); rec = null
