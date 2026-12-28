@@ -1,14 +1,18 @@
 package app.replix
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.media.AudioManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -17,7 +21,9 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.animation.OvershootInterpolator
 import android.widget.*
 import rikka.shizuku.Shizuku
 
@@ -48,6 +54,9 @@ class MainActivity : Activity() {
   private var page = 0
   private var dark = true
   private var waiting: String? = null
+  private var tapped = ""
+  private var entered = -1
+  private var pulse: ObjectAnimator? = null
 
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
@@ -73,11 +82,25 @@ class MainActivity : Activity() {
   private fun on(c: Int) = if (Color.luminance(c) > .35f) Color.BLACK else Color.WHITE
   private fun accent() = p.getInt("accent", Color.rgb(106, 72, 240))
   private fun btn() = p.getInt("btn", accent())
-  private fun round(c: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(16).toFloat() }
+  private fun shift(c: Int): Int { val h = FloatArray(3); Color.colorToHSV(c, h); h[0] = (h[0] + 45) % 360; return Color.HSVToColor(h) }
+  private fun gradient(a: Int, b: Int, r: Int) = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(a, b)).apply { cornerRadius = dp(r).toFloat() }
   private fun text(t: String, size: Float, color: Int = ink()) = TextView(this).apply { text = t; textSize = size; gravity = Gravity.CENTER; setTextColor(color) }
+
   private fun button(t: String, sel: Boolean, f: () -> Unit): TextView {
-    val bg = if (sel) btn() else if (dark) Color.rgb(38, 36, 56) else Color.rgb(230, 228, 240)
-    return text(t, 14f, on(bg)).apply { background = round(bg); setOnClickListener { v -> v.animate().scaleX(.92f).scaleY(.92f).setDuration(70).withEndAction { v.animate().scaleX(1f).scaleY(1f).setDuration(90).withEndAction { f() } } } }
+    val idle = if (dark) Color.rgb(40, 36, 66) else Color.rgb(233, 230, 247)
+    val view = text(t, 14f, on(if (sel) btn() else idle))
+    view.typeface = Typeface.DEFAULT_BOLD
+    val shape = if (sel) gradient(btn(), shift(btn()), 18) else gradient(idle, idle, 18)
+    view.background = RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), shape, null)
+    if (sel) view.elevation = dp(6).toFloat()
+    view.setOnTouchListener { v, e ->
+      if (e.action == MotionEvent.ACTION_DOWN) v.animate().scaleX(.9f).scaleY(.9f).setDuration(80).start()
+      if (e.action == MotionEvent.ACTION_UP || e.action == MotionEvent.ACTION_CANCEL) v.animate().scaleX(1f).scaleY(1f).setInterpolator(OvershootInterpolator(4f)).setDuration(220).start()
+      false
+    }
+    view.setOnClickListener { tapped = t; handler.postDelayed({ f() }, 130) }
+    if (sel && t == tapped) { view.scaleX = .85f; view.scaleY = .85f; view.animate().scaleX(1f).scaleY(1f).setInterpolator(OvershootInterpolator(3f)).setDuration(300).start() }
+    return view
   }
 
   private fun media(code: Int) {
@@ -89,27 +112,28 @@ class MainActivity : Activity() {
   private fun video(key: String, value: Int) { p.edit().putInt(key, value).putInt("lastQ", p.getInt("q", 0)).apply() }
 
   private fun show() {
+    pulse?.cancel()
     val theme = p.getInt("theme", 0)
     dark = if (theme == 0) resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES else theme == 2
-    val back = if (dark) Color.rgb(15, 14, 24) else Color.rgb(246, 245, 251)
+    val back = if (dark) Color.rgb(13, 11, 26) else Color.rgb(246, 244, 253)
     window.statusBarColor = back
     window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-    val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(28), dp(18), dp(24)) }
+    val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(20), dp(16), dp(24)) }
     var card = root
     fun add(v: View, h: Int = -2, top: Int = 10) = card.addView(v, LinearLayout.LayoutParams(-1, h).apply { topMargin = dp(top) })
     fun section(title: String) {
-      card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(14)); background = round(if (dark) Color.rgb(25, 23, 40) else Color.WHITE) }
-      card.addView(text(title, 15f, ink()).apply { gravity = Gravity.START })
-      root.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+      card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(16)); background = GradientDrawable().apply { setColor(if (dark) Color.rgb(24, 21, 44) else Color.WHITE); cornerRadius = dp(24).toFloat(); setStroke(dp(1), accent() and 0x00FFFFFF or 0x66000000) } }
+      card.addView(text(title, 16f).apply { gravity = Gravity.START; typeface = Typeface.DEFAULT_BOLD })
+      root.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
     }
-    fun row(views: List<View>) = add(LinearLayout(this).apply { views.forEach { addView(it, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }) } })
+    fun row(views: List<View>) = add(LinearLayout(this).apply { clipChildren = false; views.forEach { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }) } })
     fun chips(names: List<String>, sel: Int, pick: (Int) -> Unit) = row(names.mapIndexed { i, t -> button(t, i == sel) { pick(i); show() } })
     fun hue(label: String, key: String, current: Int) {
       add(text(label, 13f))
       add(SeekBar(this).apply {
         max = 360
         val hsv = FloatArray(3); Color.colorToHSV(current, hsv); progress = hsv[0].toInt()
-        thumbTintList = android.content.res.ColorStateList.valueOf(current)
+        thumbTintList = ColorStateList.valueOf(current)
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
           override fun onProgressChanged(s: SeekBar, v: Int, user: Boolean) {}
           override fun onStartTrackingTouch(s: SeekBar) {}
@@ -118,8 +142,11 @@ class MainActivity : Activity() {
       })
     }
 
-    add(Logo(this, accent(), ink(), false), dp(96))
-    add(text("Replix", 30f), top = 4)
+    val header = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(18), 0, dp(18)); background = gradient(accent(), shift(accent()), 30) }
+    header.addView(Logo(this, on(accent()), on(accent()), entered == -1), LinearLayout.LayoutParams(-1, dp(84)))
+    header.addView(text("Replix", 32f, on(accent())).apply { typeface = Typeface.DEFAULT_BOLD })
+    header.addView(text("Grave e salve suas melhores jogadas", 13f, on(accent())))
+    add(header, top = 0)
     row(listOf("Gravar", "Aparência", "Sobre o app").mapIndexed { i, t -> button(t, i == page) { page = i; show() } })
     when (page) {
       0 -> {
@@ -160,7 +187,10 @@ class MainActivity : Activity() {
           applyScreen()
         }, button("Restaurar", false) { Thread { Screen.reset() }.start() }))
         card = root
-        add(button("Ativar bolinha", true) { start() }, dp(58), 16)
+        val go = button("▶  Ativar bolinha", true) { start() }
+        go.textSize = 18f
+        add(go, dp(62), 18)
+        pulse = ObjectAnimator.ofPropertyValuesHolder(go, PropertyValuesHolder.ofFloat("alpha", 1f, .8f)).apply { duration = 900; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; start() }
         add(text("Toque: gravar ou clipar. Segure: ajustes.", 12f, Color.GRAY))
       }
       1 -> {
@@ -175,6 +205,10 @@ class MainActivity : Activity() {
         section("Sobre o app")
         add(text("Replix: gravador de tela e clipes.\nCriado por saymongabriel411", 14f))
       }
+    }
+    if (entered != page) {
+      entered = page
+      for (i in 0 until root.childCount) root.getChildAt(i).apply { alpha = 0f; translationY = dp(40).toFloat(); animate().alpha(1f).translationY(0f).setStartDelay(i * 70L).setDuration(350).start() }
     }
     val old = (findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as? ScrollView)?.scrollY ?: 0
     val scroll = ScrollView(this).apply { setBackgroundColor(back); addView(root) }
