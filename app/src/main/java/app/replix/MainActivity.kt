@@ -2,7 +2,6 @@ package app.replix
 
 import android.Manifest
 import android.animation.ObjectAnimator
-import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
@@ -23,7 +22,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.OvershootInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import rikka.shizuku.Shizuku
 
@@ -51,8 +50,10 @@ class Logo(c: Context, private val color: Int, private val ink: Int, animate: Bo
 class MainActivity : Activity() {
   private val p by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
   private val handler = Handler(Looper.getMainLooper())
+  private val scroll by lazy { ScrollView(this).also { setContentView(it) } }
   private var page = 0
   private var dark = true
+  private var glass = false
   private var waiting: String? = null
   private var tapped = ""
   private var entered = -1
@@ -82,24 +83,25 @@ class MainActivity : Activity() {
   private fun on(c: Int) = if (Color.luminance(c) > .35f) Color.BLACK else Color.WHITE
   private fun accent() = p.getInt("accent", Color.rgb(106, 72, 240))
   private fun btn() = p.getInt("btn", accent())
+  private fun alpha(c: Int, a: Int) = Color.argb(a, Color.red(c), Color.green(c), Color.blue(c))
   private fun shift(c: Int): Int { val h = FloatArray(3); Color.colorToHSV(c, h); h[0] = (h[0] + 45) % 360; return Color.HSVToColor(h) }
   private fun gradient(a: Int, b: Int, r: Int) = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(a, b)).apply { cornerRadius = dp(r).toFloat() }
+  private fun pane(solid: Int, r: Int) = (if (glass) gradient(alpha(Color.WHITE, if (dark) 52 else 215), alpha(Color.WHITE, if (dark) 16 else 120), r) else gradient(solid, solid, r)).apply { setStroke(dp(1), if (glass) alpha(Color.WHITE, if (dark) 90 else 255) else alpha(accent(), 90)) }
   private fun text(t: String, size: Float, color: Int = ink()) = TextView(this).apply { text = t; textSize = size; gravity = Gravity.CENTER; setTextColor(color) }
 
   private fun button(t: String, sel: Boolean, f: () -> Unit): TextView {
     val idle = if (dark) Color.rgb(40, 36, 66) else Color.rgb(233, 230, 247)
-    val view = text(t, 14f, on(if (sel) btn() else idle))
+    val view = text(t, 14f, if (sel) on(btn()) else ink())
     view.typeface = Typeface.DEFAULT_BOLD
-    val shape = if (sel) gradient(btn(), shift(btn()), 18) else gradient(idle, idle, 18)
-    view.background = RippleDrawable(ColorStateList.valueOf(0x55FFFFFF), shape, null)
-    if (sel) view.elevation = dp(6).toFloat()
+    val shape = if (sel) gradient(alpha(btn(), if (glass) 205 else 255), alpha(shift(btn()), if (glass) 205 else 255), 18).apply { if (glass) setStroke(dp(1), alpha(Color.WHITE, 140)) } else pane(idle, 18)
+    view.background = RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), shape, null)
     view.setOnTouchListener { v, e ->
-      if (e.action == MotionEvent.ACTION_DOWN) v.animate().scaleX(.9f).scaleY(.9f).setDuration(80).start()
-      if (e.action == MotionEvent.ACTION_UP || e.action == MotionEvent.ACTION_CANCEL) v.animate().scaleX(1f).scaleY(1f).setInterpolator(OvershootInterpolator(4f)).setDuration(220).start()
+      if (e.action == MotionEvent.ACTION_DOWN) v.animate().scaleX(.95f).scaleY(.95f).setDuration(100).start()
+      if (e.action == MotionEvent.ACTION_UP || e.action == MotionEvent.ACTION_CANCEL) v.animate().scaleX(1f).scaleY(1f).setInterpolator(DecelerateInterpolator()).setDuration(180).start()
       false
     }
-    view.setOnClickListener { tapped = t; handler.postDelayed({ f() }, 130) }
-    if (sel && t == tapped) { view.scaleX = .85f; view.scaleY = .85f; view.animate().scaleX(1f).scaleY(1f).setInterpolator(OvershootInterpolator(3f)).setDuration(300).start() }
+    view.setOnClickListener { tapped = t; handler.postDelayed({ f() }, 120) }
+    if (sel && t == tapped) { tapped = ""; view.alpha = .5f; view.animate().alpha(1f).setDuration(250).start() }
     return view
   }
 
@@ -114,6 +116,7 @@ class MainActivity : Activity() {
   private fun show() {
     pulse?.cancel()
     val theme = p.getInt("theme", 0)
+    glass = p.getBoolean("glass", false)
     dark = if (theme == 0) resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES else theme == 2
     val back = if (dark) Color.rgb(13, 11, 26) else Color.rgb(246, 244, 253)
     window.statusBarColor = back
@@ -122,11 +125,11 @@ class MainActivity : Activity() {
     var card = root
     fun add(v: View, h: Int = -2, top: Int = 10) = card.addView(v, LinearLayout.LayoutParams(-1, h).apply { topMargin = dp(top) })
     fun section(title: String) {
-      card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(16)); background = GradientDrawable().apply { setColor(if (dark) Color.rgb(24, 21, 44) else Color.WHITE); cornerRadius = dp(24).toFloat(); setStroke(dp(1), accent() and 0x00FFFFFF or 0x66000000) } }
+      card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(16)); background = pane(if (dark) Color.rgb(24, 21, 44) else Color.WHITE, 24) }
       card.addView(text(title, 16f).apply { gravity = Gravity.START; typeface = Typeface.DEFAULT_BOLD })
       root.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
     }
-    fun row(views: List<View>) = add(LinearLayout(this).apply { clipChildren = false; views.forEach { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }) } })
+    fun row(views: List<View>) = add(LinearLayout(this).apply { views.forEach { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4); marginStart = dp(4) }) } })
     fun chips(names: List<String>, sel: Int, pick: (Int) -> Unit) = row(names.mapIndexed { i, t -> button(t, i == sel) { pick(i); show() } })
     fun hue(label: String, key: String, current: Int) {
       add(text(label, 13f))
@@ -145,7 +148,6 @@ class MainActivity : Activity() {
     val header = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(18), 0, dp(18)); background = gradient(accent(), shift(accent()), 30) }
     header.addView(Logo(this, on(accent()), on(accent()), entered == -1), LinearLayout.LayoutParams(-1, dp(84)))
     header.addView(text("Replix", 32f, on(accent())).apply { typeface = Typeface.DEFAULT_BOLD })
-    header.addView(text("Grave e salve suas melhores jogadas", 13f, on(accent())))
     add(header, top = 0)
     row(listOf("Gravar", "Aparência", "Sobre o app").mapIndexed { i, t -> button(t, i == page) { page = i; show() } })
     when (page) {
@@ -190,12 +192,14 @@ class MainActivity : Activity() {
         val go = button("▶  Ativar bolinha", true) { start() }
         go.textSize = 18f
         add(go, dp(62), 18)
-        pulse = ObjectAnimator.ofPropertyValuesHolder(go, PropertyValuesHolder.ofFloat("alpha", 1f, .8f)).apply { duration = 900; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; start() }
+        pulse = ObjectAnimator.ofFloat(go, "alpha", 1f, .85f).apply { duration = 1200; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE; start() }
         add(text("Toque: gravar ou clipar. Segure: ajustes.", 12f, Color.GRAY))
       }
       1 -> {
         section("Tema")
         chips(listOf("Do celular", "Claro", "Escuro"), theme) { p.edit().putInt("theme", it).apply() }
+        section("Estilo")
+        chips(listOf("Normal", "Vidro líquido"), if (glass) 1 else 0) { p.edit().putBoolean("glass", it == 1).apply() }
         section("Cores")
         hue("Cor da interface", "accent", accent())
         hue("Cor dos botões", "btn", btn())
@@ -208,12 +212,11 @@ class MainActivity : Activity() {
     }
     if (entered != page) {
       entered = page
-      for (i in 0 until root.childCount) root.getChildAt(i).apply { alpha = 0f; translationY = dp(40).toFloat(); animate().alpha(1f).translationY(0f).setStartDelay(i * 70L).setDuration(350).start() }
+      for (i in 0 until root.childCount) root.getChildAt(i).apply { alpha = 0f; translationY = dp(24).toFloat(); animate().alpha(1f).translationY(0f).setStartDelay(i * 50L).setDuration(300).start() }
     }
-    val old = (findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as? ScrollView)?.scrollY ?: 0
-    val scroll = ScrollView(this).apply { setBackgroundColor(back); addView(root) }
-    setContentView(scroll)
-    scroll.post { scroll.scrollTo(0, old) }
+    if (glass) scroll.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, if (dark) intArrayOf(Color.rgb(12, 10, 28), alpha(accent(), 150), alpha(shift(accent()), 110)) else intArrayOf(Color.WHITE, alpha(accent(), 90), alpha(shift(accent()), 90))) else scroll.setBackgroundColor(back)
+    scroll.removeAllViews()
+    scroll.addView(root)
   }
 
   private fun applyScreen() {
