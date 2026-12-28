@@ -31,6 +31,11 @@ class Track {
   @Synchronized fun copy() = samples.toList()
 }
 
+private val HEIGHTS = listOf(240, 360, 420, 720, 1080, 1440, 2160)
+private val NAMES = listOf("240p", "360p", "420p", "720p", "1080p", "2K", "4K")
+private val FPS = listOf(30, 60, 90, 120)
+private const val SPOTIFY = "com.spotify.music"
+
 class ClipService : Service() {
   private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
   private var projection: MediaProjection? = null
@@ -44,19 +49,17 @@ class ClipService : Service() {
   private var audioThread: Thread? = null
   private var bubble: View? = null
   @Volatile private var rec: Rec? = null
-  private var pulse: android.animation.ObjectAnimator? = null
 
   private fun record(dot: ImageView) {
     val r = rec
     if (r != null) {
-      rec = null; pulse?.cancel(); dot.scaleX = 1f; dot.scaleY = 1f; dot.setImageResource(R.drawable.bubble)
+      rec = null; dot.setImageResource(R.drawable.bubble)
       toast(if (r.close()) "Vídeo salvo em Movies/Replix" else "Nada foi gravado")
       return
     }
     val vf = video.format ?: return toast("Espere um instante")
     rec = runCatching { Rec(this, vf, audio.format) }.getOrNull() ?: return toast("Não deu pra gravar")
     dot.setImageResource(R.drawable.bubble_rec)
-    pulse = android.animation.ObjectAnimator.ofPropertyValuesHolder(dot, android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.1f), android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.1f)).apply { duration = 700; repeatCount = -1; repeatMode = 2; start() }
   }
 
   override fun onBind(i: Intent?): IBinder? = null
@@ -72,34 +75,49 @@ class ClipService : Service() {
     @Suppress("DEPRECATION") val data = i.getParcelableExtra<Intent>("data")!!
     projection = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("code", 0), data)
     projection!!.registerCallback(object : MediaProjection.Callback() { override fun onStop() { stopSelf() } }, Handler(Looper.getMainLooper()))
+    val q = prefs.getInt("q", 0)
+    if (q != prefs.getInt("lastQ", -1)) prefs.edit().putInt("lastQ", q).putInt("res", if (q == 2) 4 else 3).putInt("fps", if (q == 0) 30 else 60).apply()
     startVideo()
     if (allowed()) audioThread = thread { recordAudio() }
     showBubble()
     return START_NOT_STICKY
   }
 
-  private fun startVideo() {
+  private fun encoder(height: Int, fps: Int): Pair<MediaCodec, MediaFormat> {
     val m = resources.displayMetrics
     val long = maxOf(m.widthPixels, m.heightPixels)
     val short = minOf(m.widthPixels, m.heightPixels)
-    val q = prefs.getInt("q", 0)
-    val h = if (q == 2) 1080 else 720
-    val w = (h * long / short) / 16 * 16
+    var w = (height * long / short) / 16 * 16
+    var h = height
+    if (w > 3840) { w = 3840; h = (3840 * short / long) / 16 * 16 }
     val format = MediaFormat.createVideoFormat("video/avc", w, h).apply {
       setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-      setInteger(MediaFormat.KEY_BIT_RATE, listOf(6, 9, 14)[q] * 1_000_000)
-      setInteger(MediaFormat.KEY_FRAME_RATE, if (q == 0) 30 else 60)
+      setInteger(MediaFormat.KEY_BIT_RATE, (w.toLong() * h * fps / 8).coerceIn(1_000_000L, 24_000_000L).toInt())
+      setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+      setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
       setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
       setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
     }
     val codec = MediaCodec.createEncoderByType("video/avc")
-    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+    try { codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE) } catch (e: Exception) { codec.release(); throw e }
+    return codec to format
+  }
+
+  private fun startVideo() {
+    val (codec, format) = runCatching { encoder(HEIGHTS[prefs.getInt("res", 3)], prefs.getInt("fps", 30)) }.getOrElse {
+      toast("Seu celular não aguenta essa opção. Voltando para 720p 30")
+      prefs.edit().putInt("res", 3).putInt("fps", 30).apply()
+      encoder(720, 30)
+    }
+    val w = format.getInteger(MediaFormat.KEY_WIDTH)
+    val h = format.getInteger(MediaFormat.KEY_HEIGHT)
+    val dpi = resources.displayMetrics.densityDpi
     val surface = codec.createInputSurface()
     codec.start()
     video = Track()
     val d = display
-    if (d == null) display = projection!!.createVirtualDisplay("replix", w, h, m.densityDpi, 0, surface, null, null)
-    else { d.resize(w, h, m.densityDpi); d.surface = surface }
+    if (d == null) display = projection!!.createVirtualDisplay("replix", w, h, dpi, 0, surface, null, null)
+    else { d.resize(w, h, dpi); d.surface = surface }
     videoOn = true
     val track = video
     videoThread = thread {
@@ -130,10 +148,17 @@ class ClipService : Service() {
   }
 
   @SuppressLint("MissingPermission")
+  private fun gameRecord(pcm: AudioFormat, music: Boolean): AudioRecord {
+    val cfg = AudioPlaybackCaptureConfiguration.Builder(projection!!).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+    if (!music) runCatching { cfg.excludeUid(packageManager.getPackageUid(SPOTIFY, 0)) }
+    return AudioRecord.Builder().setAudioFormat(pcm).setBufferSizeInBytes(65536).setAudioPlaybackCaptureConfig(cfg.build()).build().also { it.startRecording() }
+  }
+
+  @SuppressLint("MissingPermission")
   private fun recordAudio() {
     val pcm = AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(44100).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
-    val game = AudioRecord.Builder().setAudioFormat(pcm).setBufferSizeInBytes(65536).setAudioPlaybackCaptureConfig(
-      AudioPlaybackCaptureConfiguration.Builder(projection!!).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_MEDIA).build()).build()
+    var music = prefs.getBoolean("music", false)
+    var game = gameRecord(pcm, music)
     var voice: AudioRecord? = null
     val format = MediaFormat.createAudioFormat("audio/mp4a-latm", 44100, 2).apply {
       setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -143,11 +168,11 @@ class ClipService : Service() {
     val codec = MediaCodec.createEncoderByType("audio/mp4a-latm")
     codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
     codec.start()
-    game.startRecording()
     val a = ShortArray(2048)
     val b = ShortArray(2048)
     val info = MediaCodec.BufferInfo()
     while (running) {
+      if (music != prefs.getBoolean("music", false)) { music = !music; game.release(); game = gameRecord(pcm, music) }
       val n = game.read(a, 0, a.size)
       if (n <= 0) continue
       if (mic && voice == null) voice = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC).setAudioFormat(pcm).setBufferSizeInBytes(65536).build().also { it.startRecording() }
@@ -203,19 +228,27 @@ class ClipService : Service() {
 
   private fun toast(t: String) { Handler(Looper.getMainLooper()).post { Toast.makeText(this, t, Toast.LENGTH_SHORT).show() } }
 
+  private fun media(code: Int) {
+    val am = getSystemService(AudioManager::class.java)
+    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+  }
+
   @SuppressLint("ClickableViewAccessibility")
   private fun showBubble() {
     val wm = getSystemService(WindowManager::class.java)
     fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-    fun round(c: String, r: Int) = GradientDrawable().apply { setColor(Color.parseColor(c)); cornerRadius = dp(r).toFloat() }
+    val accent = prefs.getInt("btn", prefs.getInt("accent", Color.rgb(106, 72, 240)))
+    val onAccent = if (Color.luminance(accent) > .35f) Color.BLACK else Color.WHITE
+    fun round(c: Int, r: Int) = GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat() }
     val params = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = prefs.getInt("bx", 20); y = prefs.getInt("by", 200) }
     val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     val dot = ImageView(this).apply { setImageResource(R.drawable.bubble); alpha = prefs.getInt("alpha", 90) / 100f }
-    val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(10)) }
-    val panel = ScrollView(this).apply { background = round("#F20F0F17", 18); visibility = View.GONE; addView(list) }
-    fun label(t: String) = TextView(this).apply { text = t; textSize = 12f; setTextColor(Color.parseColor("#A9A9BD")); setPadding(0, dp(8), 0, dp(4)) }.also { list.addView(it) }
-    fun chip(t: String, on: Boolean, f: () -> Unit) = TextView(this).apply { text = t; textSize = 13f; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = round(if (on) "#6A48F0" else "#1C1C29", 12); setOnClickListener { f() } }
-    fun row(views: List<View>) = LinearLayout(this).also { r -> views.forEach { r.addView(it, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(4) }) }; list.addView(r) }
+    val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(14)) }
+    val panel = ScrollView(this).apply { background = round(Color.parseColor("#F515122B"), 24).apply { setStroke(dp(2), accent) }; visibility = View.GONE; addView(list) }
+    fun label(t: String) = TextView(this).apply { text = t; textSize = 13f; setTextColor(Color.parseColor("#C9C5E8")); setPadding(0, dp(12), 0, dp(6)) }.also { list.addView(it) }
+    fun chip(t: String, on: Boolean, f: () -> Unit) = TextView(this).apply { text = t; textSize = 13f; gravity = Gravity.CENTER; setTextColor(if (on) onAccent else Color.WHITE); background = round(if (on) accent else Color.parseColor("#2A2645"), 14); setOnClickListener { v -> v.animate().scaleX(.9f).scaleY(.9f).setDuration(60).withEndAction { v.scaleX = 1f; v.scaleY = 1f; f() } } }
+    fun row(views: List<View>) = LinearLayout(this).also { r -> views.forEach { r.addView(it, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(4) }) }; list.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }) }
     fun slider(title: String, key: String, def: Int, min: Int, max: Int, apply: (Int) -> Unit) {
       label(title)
       list.addView(SeekBar(this).apply {
@@ -223,32 +256,45 @@ class ClipService : Service() {
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
           override fun onProgressChanged(b: SeekBar, v: Int, user: Boolean) { if (user) { prefs.edit().putInt(key, v + min).apply(); apply(v + min) } }
           override fun onStartTrackingTouch(b: SeekBar) {}
-          override fun onStopTrackingTouch(b: SeekBar) {}
+          override fun onStopTrackingTouch(b: SeekBar) { prefs.edit().putInt(key, b.progress + min).commit() }
         })
       })
     }
     fun build() {
       list.removeAllViews()
+      fun video(key: String, value: Int) {
+        if (rec != null) return toast("Pare a gravação primeiro")
+        prefs.edit().putInt(key, value).apply(); stopVideo(); startVideo(); build()
+      }
       label("Modo")
       row(listOf("Clipe", "Normal").mapIndexed { n, t -> chip(t, (n == 1) == prefs.getBoolean("normal", false)) { if (rec == null) { prefs.edit().putBoolean("normal", n == 1).apply(); build() } } })
       label("Duração do clipe")
       row(DURATIONS.map { n -> chip("$n s", n == prefs.getInt("secs", 30)) { prefs.edit().putInt("secs", n).apply(); build() } })
-      label("Qualidade")
-      row(QUALITIES.mapIndexed { n, t -> chip(t, n == prefs.getInt("q", 0)) { if (rec == null && n != prefs.getInt("q", 0)) { prefs.edit().putInt("q", n).apply(); stopVideo(); startVideo(); build() } } })
+      label("Resolução (altas podem travar)")
+      NAMES.indices.chunked(4).forEach { line -> row(line.map { n -> chip(NAMES[n], n == prefs.getInt("res", 3)) { video("res", n) } }) }
+      label("FPS")
+      row(FPS.map { n -> chip("$n", n == prefs.getInt("fps", 30)) { video("fps", n) } })
+      label("Spotify")
+      row(listOf(chip("⏮", false) { media(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }, chip("⏯", false) { media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }, chip("⏭", false) { media(KeyEvent.KEYCODE_MEDIA_NEXT) }, chip("Abrir", false) {
+        val open = packageManager.getLaunchIntentForPackage(SPOTIFY)
+        if (open == null) toast("Spotify não instalado") else startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      }))
+      val music = prefs.getBoolean("music", false)
+      row(listOf(chip("Com música", music) { prefs.edit().putBoolean("music", true).apply(); build() }, chip("Sem música", !music) { prefs.edit().putBoolean("music", false).apply(); build() }))
       label("Tela (Shizuku)")
       row(listOf(chip("Aplicar", false) { if (Screen.ready()) thread { if (!Screen.apply(this)) toast("Ajuste os valores no app") } else toast("Libere o Shizuku no app") }, chip("Normal", false) { thread { Screen.reset() } }))
       label("Controles")
       row(listOf(chip(if (mic) "Mic ligado" else "Mic desligado", mic) { if (allowed()) { mic = !mic; build() } }, chip("Parar", false) { stopSelf() }))
-      slider("Tamanho do botão", "size", 56, 36, 90) { dot.layoutParams = LinearLayout.LayoutParams(dp(it), dp(it)) }
+      slider("Tamanho da bolinha", "size", 56, 36, 90) { dot.layoutParams = LinearLayout.LayoutParams(dp(it), dp(it)) }
       slider("Transparência", "alpha", 90, 30, 100) { dot.alpha = it / 100f }
     }
     fun toggle() {
       if (panel.visibility == View.VISIBLE) { panel.visibility = View.GONE; return }
       build()
-      panel.layoutParams = LinearLayout.LayoutParams(dp(270), minOf(dp(340), resources.displayMetrics.heightPixels * 7 / 10))
+      panel.layoutParams = LinearLayout.LayoutParams(dp(290), minOf(dp(380), resources.displayMetrics.heightPixels * 7 / 10))
       panel.visibility = View.VISIBLE
-      panel.alpha = 0f; panel.scaleX = .9f; panel.scaleY = .9f; panel.pivotX = 0f; panel.pivotY = 0f
-      panel.animate().alpha(1f).scaleX(1f).scaleY(1f).duration = 150
+      panel.alpha = 0f; panel.scaleX = .85f; panel.scaleY = .85f; panel.pivotX = 0f; panel.pivotY = 0f
+      panel.animate().alpha(1f).scaleX(1f).scaleY(1f).duration = 180
     }
     val size = prefs.getInt("size", 56)
     box.addView(dot, LinearLayout.LayoutParams(dp(size), dp(size)))
@@ -282,7 +328,6 @@ class ClipService : Service() {
     running = false
     stopVideo()
     audioThread?.join(1000)
-    pulse?.cancel()
     rec?.close(); rec = null
     if (Screen.ready()) Screen.reset()
     display?.release()
